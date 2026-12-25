@@ -795,7 +795,7 @@ import workoutPreview from '../assets/workout-decks-preview.png'
         pointer-events: none;
         opacity: 0.96;
         mix-blend-mode: normal;
-        mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.96), #000 82%, rgba(0, 0, 0, 0.28) 100%);
+        mask-image: linear-gradient(to bottom, transparent 3.75rem, #000 7.25rem, #000 82%, rgba(0, 0, 0, 0.28) 100%);
       }
 
       .grid {
@@ -893,7 +893,7 @@ import workoutPreview from '../assets/workout-decks-preview.png'
 
       .wordmark {
         font-family: var(--serif);
-        font-size: clamp(3.5rem, 10vw, 7.5rem);
+        font-size: clamp(2.875rem, 9vw, 7.5rem);
         font-weight: 700;
         line-height: 0.95;
         letter-spacing: -0.035em;
@@ -922,7 +922,7 @@ import workoutPreview from '../assets/workout-decks-preview.png'
         vertical-align: -0.08em;
         box-shadow: 0 0 12px var(--green-glow);
         opacity: var(--scaffold-opacity, 1);
-        animation: blink 1.05s steps(2, end) infinite;
+        animation: blink 1.05s ease-in-out 3;
       }
       @keyframes blink {
         50% {
@@ -1444,7 +1444,32 @@ import workoutPreview from '../assets/workout-decks-preview.png'
         }
       }
 
+      @media (prefers-reduced-motion: no-preference) {
+        .wordmark .sprout {
+          transform-origin: 50% 100%;
+          animation: sprout-rise 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+        }
+        @keyframes sprout-rise {
+          from {
+            transform: scaleY(0.1);
+            opacity: 0;
+          }
+          65% {
+            transform: scaleY(1.08);
+            opacity: 1;
+          }
+          to {
+            transform: scaleY(1);
+          }
+        }
+      }
+
       @media (prefers-reduced-motion: reduce) {
+        .nav .dot,
+        .wordmark .cursor,
+        .scroll-cue .line {
+          animation: none;
+        }
         .circuit-garden {
           opacity: 0.72;
         }
@@ -1453,6 +1478,24 @@ import workoutPreview from '../assets/workout-decks-preview.png'
         .vine-blossom {
           animation: none !important;
           opacity: 1 !important;
+        }
+      }
+
+      @media (max-width: 560px) {
+        .wordmark {
+          font-size: 14vw;
+        }
+        .wordmark .amp {
+          display: block;
+        }
+        .wordmark .cursor {
+          display: none;
+        }
+        .tagline {
+          font-size: min(1rem, 3.9vw);
+        }
+        .submeta {
+          font-size: min(0.7rem, 2.65vw);
         }
       }
 

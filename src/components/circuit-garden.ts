@@ -11,15 +11,13 @@ type Geometry = {
 type GrowingPath = Geometry & {
   id: string
   kind: PlantKind
-  birth: number
-  duration: number
   widthStart: number
   widthEnd: number
   depth: number
   color: string
   parent?: string
   flowDelay: number
-  flowPeriod: number
+  travelSpeed?: number
   phase: number
 }
 
@@ -74,16 +72,18 @@ type PulseState = {
   lead: boolean
 }
 
-const canvas = document.querySelector<HTMLCanvasElement>('.circuit-garden')
+const garden = document.querySelector<HTMLCanvasElement>('.circuit-garden')
 
-if (canvas && canvas.dataset.ready !== 'true') {
+if (garden && garden.dataset.ready !== 'true') {
+  const canvas = garden
   canvas.dataset.ready = 'true'
 
-  const context = canvas.getContext('2d')
+  const drawingContext = canvas.getContext('2d')
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
   const previewMature = new URLSearchParams(window.location.search).get('garden-preview') === 'mature'
 
-  if (context) {
+  if (drawingContext) {
+    const context = drawingContext
     const hero = canvas.closest<HTMLElement>('.hero')
     const palette = {
       ink: '#071a10',
@@ -109,7 +109,12 @@ if (canvas && canvas.dataset.ready !== 'true') {
 
     let width = 1
     let height = 1
-    let sceneStart = performance.now()
+    let activeTime = 0
+    let growthEnd = 0
+    let flowPaths: GrowingPath[] = []
+    let branches: GrowingPath[] = []
+    let settledLayer: HTMLCanvasElement | undefined
+    const introDuration = 8600
     let circuitPaths: GrowingPath[] = []
     let botanicalPaths: GrowingPath[] = []
     let leaves: Leaf[] = []
@@ -123,12 +128,11 @@ if (canvas && canvas.dataset.ready !== 'true') {
     let animationFrame = 0
     let isVisible = true
     let isPageVisible = !document.hidden
-    let frameBudgetTier = 0
     let lastFrame = 0
-    let sceneSeed = 0
-    let maintenanceEpoch = 62000
+    let maintenanceEpoch = 0
     const leadEpoch = 2400
-    const networkPeriod = 28000
+    const networkPeriod = 14500
+    const waveSpeed = 2.5
 
     function seededRandom(seed: number) {
       let state = seed >>> 0
@@ -152,14 +156,6 @@ if (canvas && canvas.dataset.ready !== 'true') {
     function smoothstep(value: number) {
       const t = clamp(value)
       return t * t * (3 - 2 * t)
-    }
-
-    function easeOutCubic(value: number) {
-      return 1 - Math.pow(1 - clamp(value), 3)
-    }
-
-    function inverseEaseOutCubic(progress: number) {
-      return 1 - Math.cbrt(1 - clamp(progress))
     }
 
     function geometryFromPoints(points: Point[]): Geometry {
@@ -297,7 +293,7 @@ if (canvas && canvas.dataset.ready !== 'true') {
     }
 
     function buildScene() {
-      const random = seededRandom(sceneSeed)
+      const random = seededRandom(2718)
       const jitter = (amount: number) => (random() - 0.5) * amount
       const p = (x: number, y: number): Point => ({ x: x * width, y: y * height })
       const scale = clamp(Math.min(width, height) / 760, 0.72, 1.28)
@@ -313,59 +309,47 @@ if (canvas && canvas.dataset.ready !== 'true') {
       succulents = []
 
       const rootY = 0.875
-      const addCircuit = (id: string, points: Point[], kind: PlantKind, birth: number, duration: number, parent: string | undefined, flowDelay: number, flowPeriod: number, color = palette.circuit) =>
+      const addCircuit = (id: string, points: Point[], kind: 'root' | 'seedling' = 'root', phase = random()) =>
         addPath(circuitPaths, geometryFromPoints(points), {
           id,
           kind,
-          birth,
-          duration,
           widthStart: kind === 'root' ? 1.5 : 1.15,
           widthEnd: 0.8,
           depth: 0,
-          color,
-          parent,
-          flowDelay,
-          flowPeriod,
-          phase: random(),
+          color: palette.circuitDim,
+          parent: id === 'root-main' ? undefined : 'root-main',
+          flowDelay: 0,
+          phase,
         })
 
-      const rootMain = addCircuit('root-main', [p(-0.02, rootY), p(0.12, rootY), p(0.12, rootY - 0.025), p(0.36, rootY - 0.025), p(0.36, rootY + 0.012), p(0.64, rootY + 0.012), p(0.64, rootY - 0.018), p(1.02, rootY - 0.018)], 'root', 0, 7000, undefined, 0, networkPeriod, palette.circuitDim)
-      addCircuit('root-low', [p(0.02, 0.925), p(0.02, rootY + 0.03), p(0.48, rootY + 0.03), p(0.48, rootY)], 'root', 900, 6200, 'root-main', 0, networkPeriod, palette.circuitDim)
-      addCircuit('root-high', [p(0.98, 0.91), p(0.98, rootY + 0.018), p(0.72, rootY + 0.018), p(0.72, rootY - 0.018)], 'root', 1200, 5900, 'root-main', 0, networkPeriod, palette.circuitDim)
+      const ground = geometryFromPoints([p(-0.02, rootY), p(0.12, rootY), p(0.12, rootY - 0.025), p(0.36, rootY - 0.025), p(0.36, rootY + 0.012), p(0.64, rootY + 0.012), p(0.64, rootY - 0.018), p(1.02, rootY - 0.018)])
+      const low = p(0.48, rootY + 0.012)
+      const high = p(0.72, rootY - 0.018)
+      const mainPhase = random()
+      const rootLow = addCircuit('root-low', [low, p(0.48, rootY + 0.03), p(0.02, rootY + 0.03), p(0.02, 0.925)])
+      const rootHigh = addCircuit('root-high', [high, p(0.72, rootY + 0.018), p(0.98, rootY + 0.018), p(0.98, 0.91)])
 
-      const cactusX = 0.145 + jitter(0.012)
+      const cactusX = 0.101 + jitter(0.006)
+      const armSpan = width < 760 ? 0.069 : 0.078
       const cactusTop = 0.235 + jitter(0.025)
       const cactusBase = p(cactusX, rootY)
-      const cactusRootDistance = nearestDistance(rootMain, cactusBase)
-      const cactusTapStart = pointAlong(rootMain, cactusRootDistance)
-      const cactusTapArrival = cactusRootDistance / flowSpeed('root') + 120
-      const cactusTap = addCircuit('cactus-tap', [cactusTapStart, cactusBase], 'root', 2200, 2400, rootMain.id, cactusTapArrival, networkPeriod, palette.circuitDim)
-      const cactusArrival = cactusTapArrival + cactusTap.length / flowSpeed('root') + 120
-      const cactusCircuit = addCircuit('cactus-wire', [cactusBase, p(cactusX, 0.66), p(cactusX + 0.008, 0.66), p(cactusX + 0.008, cactusTop)], 'cactus', 3200, 12500, cactusTap.id, cactusArrival, networkPeriod)
-      addCircuit('cactus-left-wire', [p(cactusX, 0.6), p(cactusX - 0.085, 0.6), p(cactusX - 0.085, 0.43)], 'cactus', 8200, 6500, cactusCircuit.id, cactusArrival, networkPeriod)
-      addCircuit('cactus-right-wire', [p(cactusX, 0.51), p(cactusX + 0.088, 0.51), p(cactusX + 0.088, 0.33)], 'cactus', 9200, 6900, cactusCircuit.id, cactusArrival, networkPeriod)
-
-      const cactusMainBirth = 10500
-      const cactusMain = addPath(botanicalPaths, sampleCubic(p(cactusX, rootY), p(cactusX - 0.006, 0.7), p(cactusX + 0.014, 0.43), p(cactusX + 0.008, cactusTop), 42), {
+      const cactusArrival = nearestDistance(ground, cactusBase) / flowSpeed('root') + 120
+      const rootMain = addCircuit('root-main', [ground.samples[0], cactusBase], 'root', mainPhase)
+      const cactusMain = addPath(botanicalPaths, sampleCubic(cactusBase, p(cactusX - 0.006, 0.7), p(cactusX + 0.014, 0.43), p(cactusX + 0.008, cactusTop), 42), {
         id: 'cactus-main',
         kind: 'cactus',
-        birth: cactusMainBirth,
-        duration: 20500,
-        widthStart: 56 * scale,
-        widthEnd: 37 * scale,
+        widthStart: Math.min(52 * scale, width * 0.081),
+        widthEnd: Math.min(36 * scale, width * 0.056),
         depth: 0,
         color: palette.cactusMid,
-        parent: cactusTap.id,
+        parent: rootMain.id,
         flowDelay: cactusArrival,
-        flowPeriod: networkPeriod,
         phase: random(),
       })
       cactusPaths.push(cactusMain)
 
-      // Arms should read as distinctly thinner limbs that emerge from the trunk's
-      // surface, not as equally-thick shapes dropped on top of it. Anchor each arm's
-      // base at the trunk's actual rendered edge (rather than near its centerline)
-      // and taper it down from a fraction of the trunk's width at that height.
+      // Start on the parent centerline so the guide, pulse and growing arm meet.
+      // Painting the trunk last hides the overlap once the stem thickens.
       const trunkWidthAt = (y: number) => {
         const amount = clamp((rootY - y) / (rootY - cactusTop))
         return lerp(cactusMain.widthStart, cactusMain.widthEnd, amount)
@@ -373,44 +357,36 @@ if (canvas && canvas.dataset.ready !== 'true') {
 
       const cactusLeftY = 0.6
       const cactusLeftTrunkWidth = trunkWidthAt(cactusLeftY)
-      const cactusLeftEdge = (cactusLeftTrunkWidth * 0.42) / width
-      const cactusLeftStart = p(cactusX - cactusLeftEdge, cactusLeftY)
-      const cactusLeftDistance = nearestDistance(cactusMain, cactusLeftStart)
+      const cactusLeftDistance = nearestDistance(cactusMain, p(cactusX, cactusLeftY))
+      const cactusLeftStart = pointAlong(cactusMain, cactusLeftDistance)
       const cactusLeftArrival = cactusMain.flowDelay + cactusLeftDistance / flowSpeed('cactus') + 120
-      const cactusLeft = addPath(botanicalPaths, sampleSmoothPath([cactusLeftStart, p(cactusX - 0.082, cactusLeftY), p(cactusX - 0.102, 0.55), p(cactusX - 0.102, 0.41)], 12), {
+      const cactusLeft = addPath(botanicalPaths, sampleSmoothPath([cactusLeftStart, p(cactusX - armSpan * 0.78, cactusLeftY), p(cactusX - armSpan, 0.55), p(cactusX - armSpan, 0.41)], 12), {
         id: 'cactus-left',
         kind: 'cactus',
-        birth: 16000,
-        duration: 13000,
         widthStart: cactusLeftTrunkWidth * 0.52,
         widthEnd: cactusLeftTrunkWidth * 0.3,
         depth: 1,
         color: palette.cactusMid,
         parent: cactusMain.id,
         flowDelay: cactusLeftArrival,
-        flowPeriod: networkPeriod,
         phase: random(),
       })
       cactusPaths.push(cactusLeft)
 
-      const cactusRightY = 0.52
+      const cactusRightY = 0.475
       const cactusRightTrunkWidth = trunkWidthAt(cactusRightY)
-      const cactusRightEdge = (cactusRightTrunkWidth * 0.58) / width
-      const cactusRightStart = p(cactusX + cactusRightEdge, cactusRightY)
-      const cactusRightDistance = nearestDistance(cactusMain, cactusRightStart)
+      const cactusRightDistance = nearestDistance(cactusMain, p(cactusX, cactusRightY))
+      const cactusRightStart = pointAlong(cactusMain, cactusRightDistance)
       const cactusRightArrival = cactusMain.flowDelay + cactusRightDistance / flowSpeed('cactus') + 120
-      const cactusRight = addPath(botanicalPaths, sampleSmoothPath([cactusRightStart, p(cactusX + 0.084, cactusRightY), p(cactusX + 0.102, 0.47), p(cactusX + 0.102, 0.31)], 12), {
+      const cactusRight = addPath(botanicalPaths, sampleSmoothPath([cactusRightStart, p(cactusX + armSpan * 0.78, cactusRightY), p(cactusX + armSpan, 0.43), p(cactusX + armSpan, 0.31)], 12), {
         id: 'cactus-right',
         kind: 'cactus',
-        birth: 17500,
-        duration: 14500,
         widthStart: cactusRightTrunkWidth * 0.5,
         widthEnd: cactusRightTrunkWidth * 0.28,
         depth: 1,
         color: palette.cactusLight,
         parent: cactusMain.id,
         flowDelay: cactusRightArrival,
-        flowPeriod: networkPeriod,
         phase: random(),
       })
       cactusPaths.push(cactusRight)
@@ -423,9 +399,7 @@ if (canvas && canvas.dataset.ready !== 'true') {
         const tip = pointAlong(path, path.length)
         const flowerPalette = flowerPalettes[index]
         const flowerSize = (index === 0 ? 15 : 12.8) * scale
-        const flowerLift = index === 0
-          ? 1.1
-          : Math.max(0.45, path.widthEnd * 0.5 / flowerSize + 0.04)
+        const flowerLift = index === 0 ? 1.1 : Math.max(0.45, (path.widthEnd * 0.5) / flowerSize + 0.04)
         blossoms.push({
           x: tip.x,
           y: tip.y,
@@ -441,38 +415,27 @@ if (canvas && canvas.dataset.ready !== 'true') {
       })
 
       // The final tree is built from a real tapered recursive branch system.
-      const treeX = 0.815 + jitter(0.015)
-      const treeTop = 0.155 + jitter(0.018)
-      const treeBase = p(treeX, rootY)
-      const treeRootDistance = nearestDistance(rootMain, treeBase)
-      const treeTapStart = pointAlong(rootMain, treeRootDistance)
-      const treeTapArrival = treeRootDistance / flowSpeed('root') + 120
-      const treeTap = addCircuit('tree-tap', [treeTapStart, treeBase], 'root', 2600, 2600, rootMain.id, treeTapArrival, networkPeriod, palette.circuitDim)
-      const treeArrival = treeTapArrival + treeTap.length / flowSpeed('root') + 140
-      addCircuit('tree-wire', [treeBase, p(treeX, 0.69), p(treeX - 0.012, 0.69), p(treeX - 0.012, 0.45), p(treeX, 0.45), p(treeX, treeTop + 0.05)], 'trunk', 3600, 14500, treeTap.id, treeArrival, networkPeriod)
-      addCircuit('tree-left-wire', [p(treeX, 0.58), p(treeX - 0.12, 0.58), p(treeX - 0.12, 0.39), p(treeX - 0.2, 0.39)], 'branch', 9300, 9000, 'tree-wire', treeArrival, networkPeriod)
-      addCircuit('tree-right-wire', [p(treeX, 0.48), p(treeX + 0.1, 0.48), p(treeX + 0.1, 0.29), p(treeX + 0.17, 0.29)], 'branch', 10500, 9200, 'tree-wire', treeArrival, networkPeriod)
-
-      const trunkBirth = 10000
-      const trunk = addPath(botanicalPaths, sampleCubic(p(treeX, rootY), p(treeX - 0.018, 0.66), p(treeX + 0.016, 0.39), p(treeX, treeTop), 48), {
+      const treeX = (width < 760 ? 0.91 : 0.865) + jitter(0.015)
+      const treeTop = 0.195 + jitter(0.018)
+      const treeRootDistance = nearestDistance(ground, p(treeX, rootY))
+      const treeBase = pointAlong(ground, treeRootDistance)
+      const treeArrival = treeRootDistance / flowSpeed('root') + 140
+      const trunk = addPath(botanicalPaths, sampleCubic(treeBase, p(treeX - 0.018, 0.66), p(treeX + 0.016, 0.39), p(treeX, treeTop), 48), {
         id: 'tree-trunk',
         kind: 'trunk',
-        birth: trunkBirth,
-        duration: 22500,
         widthStart: 25 * scale,
         widthEnd: 5.2 * scale,
         depth: 0,
         color: palette.bark,
-        parent: treeTap.id,
+        parent: 'root-right',
         flowDelay: treeArrival,
-        flowPeriod: networkPeriod,
         phase: random(),
       })
       treePaths.push(trunk)
 
       let branchId = 0
-      const branchLimitX = width * 0.57
-      const makeBranch = (start: Point, angle: number, length: number, depth: number, birth: number, parent: string, cluster: number) => {
+      const branchLimitX = width * 0.54
+      const makeBranch = (start: Point, angle: number, length: number, depth: number, parent: string, cluster: number) => {
         if (depth > 4 || length < 17) return
 
         const parentPath = treePaths.find((path) => path.id === parent)
@@ -481,7 +444,9 @@ if (canvas && canvas.dataset.ready !== 'true') {
         const parentAnchor = pointAlong(parentPath, junctionDistance)
         const bend = jitter(0.22)
         const end = { x: start.x + Math.cos(angle) * length, y: start.y + Math.sin(angle) * length }
-        if (end.x < branchLimitX || end.x > width * 1.06 || end.y < height * 0.025) return
+        // Keep lower shoots clear of the wordmark while allowing the crown to arch over it.
+        const leftLimit = end.y > height * 0.32 && end.y < height * 0.65 ? width * (width < 760 ? 0.86 : 0.815) : branchLimitX
+        if (end.x < leftLimit || end.x > width * 1.04 || end.y < height * 0.075) return
         const desiredX = Math.cos(angle + bend)
         const desiredY = Math.sin(angle + bend)
         const shoulderX = parentAnchor.tx * 0.66 + desiredX * 0.34
@@ -489,7 +454,6 @@ if (canvas && canvas.dataset.ready !== 'true') {
         const shoulderLength = Math.hypot(shoulderX, shoulderY) || 1
         const controlA = { x: start.x + (shoulderX / shoulderLength) * length * 0.24, y: start.y + (shoulderY / shoulderLength) * length * 0.24 }
         const controlB = { x: end.x - Math.cos(angle - bend * 0.6) * length * 0.28, y: end.y - Math.sin(angle - bend * 0.6) * length * 0.28 }
-        const duration = 6600 - depth * 650 + random() * 1500
         const id = `branch-${branchId++}`
         const handoffHold = 125 + depth * 25
         const branchArrival = parentPath.flowDelay + junctionDistance / flowSpeed(parentPath.kind) + handoffHold
@@ -502,15 +466,12 @@ if (canvas && canvas.dataset.ready !== 'true') {
         const branchPath = addPath(botanicalPaths, sampleCubic(start, controlA, controlB, end, 14 + Math.max(0, 8 - depth * 2)), {
           id,
           kind: 'branch',
-          birth,
-          duration,
           widthStart,
           widthEnd,
           depth,
           color: depth > 2 ? palette.barkLight : palette.bark,
           parent,
           flowDelay: branchArrival,
-          flowPeriod: networkPeriod,
           phase: random(),
         })
         treePaths.push(branchPath)
@@ -543,9 +504,8 @@ if (canvas && canvas.dataset.ready !== 'true') {
         if (depth < 4) {
           const spread = 0.33 + random() * 0.25
           const childLength = length * (0.62 + random() * 0.09)
-          const childBirth = birth + duration * inverseEaseOutCubic(0.985) + 150 + random() * 360
-          makeBranch(end, angle - spread, childLength, depth + 1, childBirth, id, cluster)
-          makeBranch(end, angle + spread * (0.8 + random() * 0.32), childLength * (0.88 + random() * 0.13), depth + 1, childBirth + 280 + random() * 520, id, cluster)
+          makeBranch(end, angle - spread, childLength, depth + 1, id, cluster)
+          makeBranch(end, angle + spread * (0.8 + random() * 0.32), childLength * (0.88 + random() * 0.13), depth + 1, id, cluster)
         }
       }
 
@@ -553,20 +513,21 @@ if (canvas && canvas.dataset.ready !== 'true') {
       primaryFractions.forEach((fraction, index) => {
         const anchor = pointAlong(trunk, trunk.length * fraction)
         const side = index % 2 === 0 ? -1 : 1
-        const angle = -Math.PI / 2 + side * (0.62 + random() * 0.26)
-        const length = (0.13 + random() * 0.055) * width
-        makeBranch(anchor, angle, length, 0, 15000 + index * 1300, trunk.id, index)
+        const angle = -Math.PI / 2 + side * ((width < 760 ? 0.38 : 0.62) + random() * 0.26)
+        const length = (0.13 + random() * 0.055) * Math.min(width, height * 1.13) * (index < 2 ? 0.63 : 1)
+        makeBranch(anchor, angle, length, 0, trunk.id, index)
       })
 
       // A few crown shoots close the silhouette and keep the top airy rather than cloud-like.
-      const crown = pointAlong(trunk, trunk.length * 0.82)
-      makeBranch(crown, -2.15, width * 0.105, 1, 20500, trunk.id, 7)
-      makeBranch(crown, -0.98, width * 0.11, 1, 21400, trunk.id, 8)
+      const crown = pointAlong(trunk, trunk.length * (width < 760 ? 0.88 : 0.82))
+      makeBranch(crown, -2.15, Math.min(width * 0.105, height * 0.135), 1, trunk.id, 7)
+      makeBranch(crown, -0.98, Math.min(width * 0.11, height * 0.14), 1, trunk.id, 8)
 
       // Leaf clusters at twig tips make the mature crown thick, layered, and readable.
-      for (const branch of treePaths.filter((path) => path.kind === 'branch' && path.depth >= 2)) {
+      const parents = new Set(treePaths.map((path) => path.parent))
+      for (const branch of treePaths.filter((path) => path === trunk || path.depth >= 2 || !parents.has(path.id))) {
         const tip = pointAlong(branch, branch.length)
-        const clusterLeaves = width < 760 ? 5 : 9
+        const clusterLeaves = width < 760 ? 7 : 9
         for (let index = 0; index < clusterLeaves; index++) {
           const radialAngle = random() * Math.PI * 2
           const radius = (4 + random() * 13) * scale
@@ -586,20 +547,38 @@ if (canvas && canvas.dataset.ready !== 'true') {
         }
       }
 
-      const succulentPositions = width < 760 ? [0.2, 0.32, 0.68, 0.8] : [0.33, 0.41, 0.59, 0.67]
+      // Keep the original plant clock independent of the longer underground routes.
+      const finalLeadArrival = botanicalPaths.reduce((latest, path) => Math.max(latest, path.flowDelay + path.length / flowSpeed(path.kind)), 0)
+      growthEnd = leadEpoch + finalLeadArrival + 10000
+
+      // Feed each plant from its nearest edge. The connecting trace then has time
+      // to cross the garden without making the tree wait for it.
+      const right = addCircuit('root-right', [ground.samples[ground.samples.length - 1], treeBase], 'root', mainPhase)
+      const bridge = addCircuit('root-bridge', [cactusBase, ...ground.samples.slice(1, -1), treeBase], 'root', mainPhase)
+      const schedule = (path: GrowingPath, start: number, end: number) => {
+        path.flowDelay = start
+        path.travelSpeed = path.length / (end - start)
+      }
+      schedule(right, treeArrival * 0.45, treeArrival)
+      schedule(bridge, cactusArrival, introTime(4200))
+      schedule(rootLow, introTime(3300), introTime(6100))
+      schedule(rootHigh, introTime(5300), introTime(7200))
+
+      const succulentPositions = width < 760 ? [0.22, 0.31, 0.69, 0.78] : [0.33, 0.41, 0.59, 0.67]
       const succulentSizes = [26, 38, 32, 22]
       succulentPositions.forEach((x, index) => {
         const base = p(x, rootY - 0.012)
-        const rootDistance = nearestDistance(rootMain, base)
-        const tapStart = pointAlong(rootMain, rootDistance)
-        const arrival = rootDistance / flowSpeed('root') + 110
-        const feedBirth = 8500 + index * 720
-        const feed = addCircuit(`succulent-feed-${index}`, [tapStart, { x: tapStart.x, y: base.y + 8 * scale }, base], 'seedling', feedBirth, 4200, rootMain.id, arrival, networkPeriod, palette.circuitDim)
+        const rootDistance = nearestDistance(ground, base)
+        const tapStart = pointAlong(ground, rootDistance)
+        const feed = addCircuit(`succulent-feed-${index}`, [tapStart, { x: tapStart.x, y: base.y + 8 * scale }, base], 'seedling')
+        const start = 1800 + index * 1050
+        const end = introTime(start + 350)
+        schedule(feed, introTime(start), end)
         succulents.push({
           x: base.x,
           y: base.y,
           size: succulentSizes[index] * scale,
-          birth: leadEpoch + feed.flowDelay + feed.length / flowSpeed(feed.kind) + 1700 + index * 460,
+          birth: leadEpoch + end,
           phase: random() * Math.PI * 2,
           color: index % 3,
           variant: index,
@@ -607,7 +586,7 @@ if (canvas && canvas.dataset.ready !== 'true') {
       })
       leaves.sort((a, b) => a.tier - b.tier || a.birth - b.birth)
 
-      for (let index = 0; index < Math.max(15, Math.round(width / 68)); index++) {
+      for (let index = 0; index < Math.max(18, Math.round(width / 36)); index++) {
         specks.push({ x: random() * width, y: height * (0.08 + random() * 0.76), size: 0.6 + random() * 1.2, phase: random() * Math.PI * 2, speed: 0.00016 + random() * 0.00028 })
       }
 
@@ -617,21 +596,27 @@ if (canvas && canvas.dataset.ready !== 'true') {
         [palette.ember, createGlowSprite(palette.ember)],
       ])
 
-      const leadPaths = [...circuitPaths.filter((path) => path.id === 'root-main' || path.id.endsWith('-tap') || path.id.startsWith('succulent-feed-')), ...cactusPaths, ...treePaths, ...vinePaths]
-      const finalLeadArrival = leadPaths.reduce((latest, path) => Math.max(latest, path.flowDelay + path.length / flowSpeed(path.kind)), 0)
-      maintenanceEpoch = leadEpoch + finalLeadArrival + 4200
+      flowPaths = [...circuitPaths, ...botanicalPaths]
+      branches = treePaths.filter((path) => path.kind === 'branch').sort((a, b) => a.depth - b.depth)
+      maintenanceEpoch = growthEnd + 600
+      settledLayer = undefined
+    }
+
+    function introTime(ms: number) {
+      return ms + (growthEnd - introDuration) * (1 - (1 - clamp(ms / introDuration)) ** 1.75)
     }
 
     function pathProgress(path: GrowingPath, elapsed: number) {
-      return easeOutCubic((elapsed - path.birth) / path.duration)
+      // The trace travels one lead interval ahead of the packet on exactly the same arc.
+      return botanicalProgress(path, elapsed + leadEpoch)
     }
 
     function scaffoldVisibility(elapsed: number) {
-      return 1 - smoothstep((elapsed - 6200) / 26000)
+      return 1 - smoothstep((elapsed - 6200) / Math.min(26000, growthEnd - 6200))
     }
 
     function botanicalProgress(path: GrowingPath, elapsed: number) {
-      const distance = Math.max(0, elapsed - leadEpoch - path.flowDelay) * flowSpeed(path.kind)
+      const distance = Math.max(0, elapsed - leadEpoch - path.flowDelay) * (path.travelSpeed ?? flowSpeed(path.kind))
       return clamp(distance / Math.max(1, path.length))
     }
 
@@ -671,12 +656,21 @@ if (canvas && canvas.dataset.ready !== 'true') {
     }
 
     function drawCircuitLayer(elapsed: number) {
-      const circuitAlpha = 0.86 * scaffoldVisibility(elapsed)
-      if (circuitAlpha <= 0.004) return
-      for (const path of circuitPaths) {
+      const scaffold = scaffoldVisibility(elapsed)
+      for (const path of botanicalPaths) {
         const progress = pathProgress(path, elapsed)
         if (progress <= 0) continue
-        drawPartialPolyline(path, progress, path.color, path.widthStart, circuitAlpha, circuitAlpha > 0.42 ? 7 : 2)
+        const ageAtTip = passageAge(path, path.length, elapsed)
+        const opacity = (1 - smoothstep(ageAtTip / 2800)) * 0.72 ** path.depth
+        if (opacity > 0) drawPartialPolyline(path, progress, palette.circuit, 1.2, opacity * 0.74)
+      }
+
+      for (const path of circuitPaths) {
+        const circuitAlpha = lerp(path.kind === 'root' ? 0.56 : 0, 0.86, scaffold)
+        if (circuitAlpha <= 0.004) continue
+        const progress = pathProgress(path, elapsed)
+        if (progress <= 0) continue
+        drawPartialPolyline(path, progress, path.color, path.widthStart, circuitAlpha, scaffold * 5)
 
         for (let index = 1; index < path.samples.length; index++) {
           const nodeDistance = path.cumulative[index]
@@ -711,7 +705,7 @@ if (canvas && canvas.dataset.ready !== 'true') {
           const fullWidth = lerp(path.widthStart, path.widthEnd, amount)
           const widthAtPoint = lerp(Math.min(sketchWidth, fullWidth), fullWidth, settled)
           const start = path.samples[index - 1]
-          const end = pointAlong(path, endDistance)
+          const end = endDistance === path.cumulative[index] ? path.samples[index] : pointAlong(path, endDistance)
           context.beginPath()
           context.moveTo(start.x, start.y)
           context.lineTo(end.x, end.y)
@@ -794,10 +788,11 @@ if (canvas && canvas.dataset.ready !== 'true') {
       context.restore()
     }
 
-    function drawCactusDetails(path: GrowingPath, progress: number, maturity: number) {
+    function drawCactusDetails(path: GrowingPath, progress: number, maturity: number, elapsed: number) {
       if (maturity < 0.32 || progress < 0.25) return
       const detail = smoothstep((maturity - 0.32) / 0.68)
-      const visible = path.length * progress
+      // Let ridges and spines follow the swelling stem, behind the growing tip.
+      const visible = Math.min(path.length * progress, Math.max(0, passageAge(path, 0, elapsed) - 5000) * flowSpeed(path.kind))
       const offsets = [-0.3, -0.12, 0.12, 0.3]
 
       for (const offset of offsets) {
@@ -805,7 +800,7 @@ if (canvas && canvas.dataset.ready !== 'true') {
         let started = false
         for (let distance = 0; distance <= visible; distance += 7) {
           const point = pointAlong(path, distance)
-          const bodyWidth = lerp(path.widthStart, path.widthEnd, distance / path.length)
+          const bodyWidth = lerp(path.widthStart, path.widthEnd, distance / path.length) * passageMaturity(path, distance, elapsed)
           const x = point.x - point.ty * bodyWidth * offset
           const y = point.y + point.tx * bodyWidth * offset
           if (!started) {
@@ -823,12 +818,12 @@ if (canvas && canvas.dataset.ready !== 'true') {
       const spineAlpha = smoothstep((maturity - 0.58) / 0.42)
       for (let distance = 18; distance < visible - 8; distance += 17) {
         const point = pointAlong(path, distance)
-        const bodyWidth = lerp(path.widthStart, path.widthEnd, distance / path.length)
+        const bodyWidth = lerp(path.widthStart, path.widthEnd, distance / path.length) * passageMaturity(path, distance, elapsed)
         for (const side of [-1, 1]) {
           const centerX = point.x - point.ty * bodyWidth * 0.32 * side
           const centerY = point.y + point.tx * bodyWidth * 0.32 * side
           context.fillStyle = palette.cream
-          context.globalAlpha = spineAlpha * 0.48
+          context.globalAlpha = spineAlpha * 0.48 * smoothstep((visible - 8 - distance) / 24)
           context.beginPath()
           context.arc(centerX, centerY, 1.15, 0, Math.PI * 2)
           context.fill()
@@ -852,7 +847,7 @@ if (canvas && canvas.dataset.ready !== 'true') {
         const point = pointAlong(path, distance)
         const normalX = -point.ty
         const normalY = point.tx
-        const bodyWidth = lerp(path.widthStart, path.widthEnd, distance / path.length)
+        const bodyWidth = lerp(path.widthStart, path.widthEnd, distance / path.length) * passageMaturity(path, distance, elapsed)
         const scarWidth = bodyWidth * 0.22
         context.beginPath()
         context.moveTo(point.x - normalX * scarWidth, point.y - normalY * scarWidth)
@@ -864,12 +859,13 @@ if (canvas && canvas.dataset.ready !== 'true') {
     function leafVisualState(leaf: Leaf, elapsed: number) {
       const growth = smoothstep((elapsed - leaf.birth) / 5200)
       if (growth <= 0) return null
-      const clusterSway = Math.sin(elapsed * 0.00038 + leaf.cluster * 0.87) * 0.045 + Math.sin(elapsed * 0.00013 + leaf.cluster * 1.91) * 0.025
-      const localSway = Math.sin(elapsed * 0.00051 + leaf.phase) * 0.018
+      const breeze = Math.sin(activeTime * 0.00135 - leaf.x * 0.009 + leaf.y * 0.005)
+      const clusterSway = breeze * 0.115 + Math.sin(activeTime * 0.0021 + leaf.cluster * 0.87) * 0.045
+      const localSway = Math.sin(activeTime * 0.0026 + leaf.phase) * 0.035
       const size = leaf.size * growth
-      const leafX = lerp(leaf.stemX, leaf.x, growth)
+      const leafX = lerp(leaf.stemX, leaf.x + breeze * leaf.size * 0.18, growth)
       const leafY = lerp(leaf.stemY, leaf.y, growth)
-      const angle = leaf.angle + clusterSway + localSway
+      const angle = leaf.angle + clusterSway + localSway + (1 - growth) * 0.65
       return {
         growth,
         size,
@@ -881,7 +877,7 @@ if (canvas && canvas.dataset.ready !== 'true') {
       }
     }
 
-    function drawLeafPetiole(leaf: Leaf, elapsed: number) {
+    function drawLeaf(leaf: Leaf, elapsed: number) {
       const state = leafVisualState(leaf, elapsed)
       if (!state) return
 
@@ -893,18 +889,10 @@ if (canvas && canvas.dataset.ready !== 'true') {
       context.moveTo(leaf.stemX, leaf.stemY)
       context.quadraticCurveTo(lerp(leaf.stemX, state.baseX, 0.58) + Math.sin(leaf.phase) * 1.5, lerp(leaf.stemY, state.baseY, 0.58) + Math.cos(leaf.phase) * 1.5, state.baseX, state.baseY)
       context.stroke()
-      context.restore()
-    }
-
-    function drawLeafBlade(leaf: Leaf, elapsed: number) {
-      const state = leafVisualState(leaf, elapsed)
-      if (!state) return
-
-      context.save()
       context.translate(state.leafX, state.leafY)
       context.rotate(state.angle)
       context.scale(1, 0.88 + state.growth * 0.12)
-      context.globalAlpha = 0.76 + leaf.tier * 0.07
+      context.globalAlpha = (0.76 + leaf.tier * 0.07) * state.growth
       context.fillStyle = leafColors[leaf.color]
       context.strokeStyle = leaf.tier === 2 ? palette.leafMid : palette.leafDark
       context.lineWidth = 0.72
@@ -933,7 +921,7 @@ if (canvas && canvas.dataset.ready !== 'true') {
         ['#203845', '#426b78', '#79aeb1'],
       ]
       const colors = paletteSets[succulent.color]
-      const breathe = 0.985 + Math.sin(elapsed * 0.00042 + succulent.phase) * 0.015
+      const breathe = 0.985 + Math.sin(activeTime * 0.00042 + succulent.phase) * 0.015
       const baseGrowth = smoothstep((elapsed - succulent.birth) / 4300)
       if (baseGrowth <= 0) return
 
@@ -1072,7 +1060,7 @@ if (canvas && canvas.dataset.ready !== 'true') {
       const budGrowth = smoothstep(age / 1800)
       if (budGrowth <= 0) return
       const open = smoothstep((age - 1250) / 3900)
-      const sway = Math.sin(elapsed * 0.00055 + blossom.phase) * 0.025
+      const sway = Math.sin(activeTime * 0.00145 + blossom.phase) * 0.055
 
       context.save()
       context.translate(blossom.x, blossom.y)
@@ -1162,7 +1150,7 @@ if (canvas && canvas.dataset.ready !== 'true') {
       context.restore()
     }
 
-    function drawBotanicalLayer(elapsed: number) {
+    function drawWood(elapsed: number) {
       const drawPlantPath = (path: GrowingPath) => {
         const progress = botanicalProgress(path, elapsed)
         if (progress <= 0) return
@@ -1171,7 +1159,7 @@ if (canvas && canvas.dataset.ready !== 'true') {
 
         if (path.kind === 'cactus') {
           drawTaperedPath(path, progress, elapsed, palette.ink, path.color, palette.cactusLight)
-          drawCactusDetails(path, progress, localMaturity)
+          drawCactusDetails(path, progress, localMaturity, elapsed)
         } else if (path.kind === 'trunk' || path.kind === 'branch') {
           drawTaperedPath(path, progress, elapsed, palette.ink, path.color, palette.barkLight)
         } else if (path.kind === 'vine') {
@@ -1179,13 +1167,15 @@ if (canvas && canvas.dataset.ready !== 'true') {
         }
       }
 
-      for (const path of botanicalPaths.filter((path) => path.kind === 'cactus' || path.kind === 'vine')) drawPlantPath(path)
-      for (const path of [...treePaths].filter((path) => path.kind === 'branch').sort((a, b) => b.depth - a.depth)) drawPlantPath(path)
-      for (const path of treePaths.filter((path) => path.kind === 'trunk')) drawPlantPath(path)
-      for (const path of [...treePaths].filter((path) => path.kind === 'branch').sort((a, b) => a.depth - b.depth)) drawBranchCollar(path, elapsed)
+      for (let i = cactusPaths.length - 1; i >= 0; i--) drawPlantPath(cactusPaths[i])
+      for (const path of vinePaths) drawPlantPath(path)
+      for (let i = branches.length - 1; i >= 0; i--) drawPlantPath(branches[i])
+      drawPlantPath(treePaths[0])
+      for (const path of branches) drawBranchCollar(path, elapsed)
+    }
 
-      for (const leaf of leaves) drawLeafPetiole(leaf, elapsed)
-      for (const leaf of leaves) drawLeafBlade(leaf, elapsed)
+    function drawFoliage(elapsed: number) {
+      for (const leaf of leaves) drawLeaf(leaf, elapsed)
       for (const succulent of succulents) drawSucculent(succulent, elapsed)
       for (const blossom of blossoms) drawBlossom(blossom, elapsed)
     }
@@ -1197,18 +1187,18 @@ if (canvas && canvas.dataset.ready !== 'true') {
     }
 
     function pulseState(path: GrowingPath, elapsed: number, echo = false): PulseState | null {
-      const speed = flowSpeed(path.kind)
-      const transitTime = (path.length + 70) / speed
+      const speed = path.travelSpeed ?? flowSpeed(path.kind)
+      const transitTime = path.length / speed + Math.min(70 / speed, 900)
 
       if (!echo) {
         const leadTime = elapsed - leadEpoch - path.flowDelay
         if (leadTime >= 0 && leadTime <= transitTime) return { cycle: 0, cycleTime: leadTime, lead: true }
       }
 
-      const maintenanceTime = elapsed - maintenanceEpoch - path.flowDelay - (echo ? 280 : 0)
+      const maintenanceTime = elapsed - maintenanceEpoch - (path.flowDelay + (echo ? 420 : 0)) / waveSpeed
       if (maintenanceTime < 0) return null
-      const cycle = 1 + Math.floor(maintenanceTime / path.flowPeriod)
-      const cycleTime = ((maintenanceTime % path.flowPeriod) + path.flowPeriod) % path.flowPeriod
+      const cycle = 1 + Math.floor(maintenanceTime / networkPeriod)
+      const cycleTime = (maintenanceTime % networkPeriod) * waveSpeed
       if (cycleTime > transitTime) return null
       return { cycle, cycleTime, lead: false }
     }
@@ -1250,27 +1240,23 @@ if (canvas && canvas.dataset.ready !== 'true') {
     function drawPacket(path: GrowingPath, elapsed: number, echo = false) {
       const pulse = pulseState(path, elapsed, echo)
       if (!pulse) return
-      const speed = flowSpeed(path.kind)
+      const speed = path.travelSpeed ?? flowSpeed(path.kind)
       const distance = pulse.cycleTime * speed
       if (distance < 0 || distance > path.length + 70) return
-      const isBotanicalPath = botanicalPaths.includes(path)
-      const growthProgress = isBotanicalPath ? 1 : pathProgress(path, elapsed)
-      if (growthProgress <= 0) return
-      const visibleDistance = path.length * growthProgress
-      const renderedDistance = Math.min(distance, visibleDistance)
-
-      const energy = pulse.lead ? 0.96 : echo ? 0.08 : 0.22
+      const isBotanicalPath = path.kind !== 'root' && path.kind !== 'seedling'
+      const fade = 1 - smoothstep((distance - path.length) / Math.min(48, speed * 900))
+      const energy = fade * (pulse.lead ? 0.9 : echo ? 0.15 : 0.54) * (path.kind === 'branch' ? 0.72 ** path.depth : 1)
       const color = packetColor(pulse.cycle)
       const sprite = packetSprites.get(color)
       if (!sprite) return
-      const trailSamples = pulse.lead ? (width < 760 || frameBudgetTier > 0 ? 7 : 10) : width < 760 || frameBudgetTier > 0 ? 4 : 5
+      const trailSamples = pulse.lead ? (width < 760 ? 7 : 10) : width < 760 ? 4 : 5
       const trailLength = pulse.lead ? (path.kind === 'root' ? 58 : 42) : path.kind === 'root' ? 32 : 25
       context.save()
       context.globalCompositeOperation = 'lighter'
 
       for (let index = trailSamples - 1; index >= 0; index--) {
         const amount = index / Math.max(1, trailSamples - 1)
-        const sampleDistance = renderedDistance - amount * trailLength
+        const sampleDistance = distance - amount * trailLength
         if (sampleDistance < 0 || sampleDistance > path.length) continue
         const point = pointAlong(path, sampleDistance)
         const tailEnergy = (1 - amount) ** 2 * energy
@@ -1279,8 +1265,8 @@ if (canvas && canvas.dataset.ready !== 'true') {
         context.drawImage(sprite, point.x - size / 2, point.y - size / 2, size, size)
       }
 
-      if (renderedDistance <= path.length) {
-        const head = pointAlong(path, renderedDistance)
+      if (distance <= path.length) {
+        const head = pointAlong(path, distance)
         const angle = Math.atan2(head.ty, head.tx)
         context.translate(head.x, head.y)
         context.rotate(angle)
@@ -1292,15 +1278,14 @@ if (canvas && canvas.dataset.ready !== 'true') {
       }
       context.restore()
 
-      if (path.parent) drawJunctionRipple(path.samples[0], color, pulse.cycleTime, energy)
+      if (path.parent && path.depth < 2) drawJunctionRipple(path.samples[0], color, pulse.cycleTime, energy)
 
-      for (let index = 1; index < path.samples.length - 1; index++) {
-        if (path.cumulative[index] > visibleDistance) continue
+      for (let index = 1; !isBotanicalPath && index < path.samples.length - 1; index++) {
         const arrival = path.cumulative[index] / speed
         drawJunctionRipple(path.samples[index], color, pulse.cycleTime - arrival, energy)
       }
 
-      if (pulse.lead && growthProgress >= 0.999 && distance > path.length) {
+      if (pulse.lead && distance > path.length) {
         const terminalAge = (distance - path.length) / speed
         const end = path.samples[path.samples.length - 1]
         if (terminalAge < 720) {
@@ -1319,14 +1304,11 @@ if (canvas && canvas.dataset.ready !== 'true') {
     }
 
     function drawFlow(elapsed: number) {
-      const groundFlowPaths = circuitPaths.filter((path) => path.id === 'root-main' || path.id.endsWith('-tap') || path.id.startsWith('succulent-feed-'))
       const mobile = width < 760
-      const treeFlowPaths = [...treePaths].sort((a, b) => a.depth - b.depth || a.flowDelay - b.flowDelay)
-      const allFlowPaths = [...groundFlowPaths, ...cactusPaths, ...vinePaths, ...treeFlowPaths]
       const maxPaths = mobile ? 32 : 64
       let maintenanceRendered = 0
 
-      for (const path of allFlowPaths) {
+      for (const path of flowPaths) {
         const pulse = pulseState(path, elapsed)
         if (!pulse) continue
         if (!pulse.lead) {
@@ -1341,22 +1323,44 @@ if (canvas && canvas.dataset.ready !== 'true') {
 
     function drawAtmosphere(elapsed: number, maturity: number) {
       for (const speck of specks) {
-        const glow = Math.max(0, Math.sin(elapsed * speck.speed + speck.phase))
-        if (glow < 0.32) continue
-        context.globalAlpha = glow * (0.08 + maturity * 0.16)
-        context.fillStyle = palette.mint
-        context.fillRect(speck.x, speck.y + Math.sin(elapsed * 0.00018 + speck.phase) * 5, speck.size, speck.size)
+        const glow = Math.max(0, Math.sin(elapsed * speck.speed * 2 + speck.phase)) ** 2
+        if (glow < 0.01) continue
+        const x = speck.x + Math.cos(elapsed * 0.00056 + speck.phase) * 10
+        const y = speck.y + Math.sin(elapsed * 0.00042 + speck.phase) * 16
+        const size = speck.size * 9
+        const sprite = packetSprites.get(palette.mint)
+        if (sprite) {
+          context.globalAlpha = glow * (0.22 + maturity * 0.36)
+          context.drawImage(sprite, x - size / 2, y - size / 2, size, size)
+        }
       }
     }
 
-    function render(time: number, staticFrame = false) {
-      const elapsed = staticFrame ? 70000 : Math.max(0, time - sceneStart) + (previewMature ? 70000 : 0)
-      const maturity = staticFrame ? 1 : smoothstep((elapsed - 9000) / 44000)
-      hero?.style.setProperty('--scaffold-opacity', scaffoldVisibility(elapsed).toFixed(3))
+    function render(staticFrame = false) {
+      // Keep the wave and the growth it triggers on one clock. Wind uses real time.
+      const elapsed = staticFrame || previewMature ? growthEnd + activeTime : introTime(activeTime)
+
       context.clearRect(0, 0, width, height)
-      drawAtmosphere(elapsed, maturity)
-      drawCircuitLayer(elapsed)
-      drawBotanicalLayer(elapsed)
+      if (settledLayer) {
+        context.drawImage(settledLayer, 0, 0, width, height)
+      } else {
+        hero?.style.setProperty('--scaffold-opacity', scaffoldVisibility(elapsed).toFixed(3))
+        drawCircuitLayer(elapsed)
+        drawWood(elapsed)
+        // Only cache the stationary geometry. Leaves, blossoms and pulses stay live.
+        if (elapsed >= growthEnd && !staticFrame) {
+          const layer = document.createElement('canvas')
+          layer.width = canvas.width
+          layer.height = canvas.height
+          const target = layer.getContext('2d')
+          if (target) {
+            target.drawImage(canvas, 0, 0)
+            settledLayer = layer
+          }
+        }
+      }
+      drawFoliage(elapsed)
+      drawAtmosphere(activeTime, smoothstep(elapsed / growthEnd))
       if (!staticFrame) drawFlow(elapsed)
       context.globalAlpha = 1
       context.globalCompositeOperation = 'source-over'
@@ -1365,31 +1369,22 @@ if (canvas && canvas.dataset.ready !== 'true') {
 
     function resize() {
       const bounds = canvas.getBoundingClientRect()
-      const mobile = bounds.width < 760
-      const ratio = Math.min(window.devicePixelRatio || 1, mobile ? 1.5 : 2)
+      const ratio = Math.min(window.devicePixelRatio || 1, bounds.width < 760 ? 1.5 : 2)
+      if (width === bounds.width && height === bounds.height && canvas.width === Math.round(width * ratio)) return
       width = Math.max(1, bounds.width)
       height = Math.max(1, bounds.height)
       canvas.width = Math.round(width * ratio)
       canvas.height = Math.round(height * ratio)
       context.setTransform(ratio, 0, 0, ratio, 0, 0)
-      sceneSeed = 2718 + Math.round(width * 0.7 + height * 0.3)
       buildScene()
-      if (reduceMotion.matches) render(performance.now(), true)
+      render(reduceMotion.matches)
     }
 
     function animate(time: number) {
       if (!isVisible || !isPageVisible || reduceMotion.matches) return
-      const sceneAge = time - sceneStart + (previewMature ? 70000 : 0)
-      const minimumFrameTime = sceneAge > 56000 ? 30 : 15
-      if (lastFrame && time - lastFrame < minimumFrameTime) {
-        animationFrame = window.requestAnimationFrame(animate)
-        return
-      }
-      const frameTime = lastFrame ? time - lastFrame : 16
+      if (lastFrame) activeTime += clamp(time - lastFrame, 0, 50)
       lastFrame = time
-      if (frameTime > 22) frameBudgetTier = 1
-      else if (frameTime < 17) frameBudgetTier = Math.max(0, frameBudgetTier - 0.01)
-      render(time)
+      render()
       animationFrame = window.requestAnimationFrame(animate)
     }
 
@@ -1421,9 +1416,10 @@ if (canvas && canvas.dataset.ready !== 'true') {
     reduceMotion.addEventListener('change', () => {
       if (reduceMotion.matches) {
         window.cancelAnimationFrame(animationFrame)
-        render(performance.now(), true)
+        render(true)
       } else {
-        sceneStart = performance.now()
+        activeTime = 0
+        settledLayer = undefined
         startAnimation()
       }
     })
